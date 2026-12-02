@@ -54,5 +54,5 @@ export function App() {
     }} />;
   }
   if (!route.repo) return <WorkspacePicker client={client} />;
-  return <Workspace client={client} repo={route.repo} number={route.number} onManageConnections={() => setManaging(true)} />;
+  return <Workspace client={client} repo={route.repo} number={route.number} zoom={route.zoom ?? null} onManageConnections={() => setManaging(true)} />;
 }

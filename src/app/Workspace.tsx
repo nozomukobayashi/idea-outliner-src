@@ -16,7 +16,7 @@ import { WorkspacePicker } from './WorkspacePicker';
 
 const t = ja.app;
 
-export function Workspace(props: { client: GitHubClient; repo: RepoRef; number: number | null; onManageConnections: () => void }) {
+export function Workspace(props: { client: GitHubClient; repo: RepoRef; number: number | null; zoom: string | null; onManageConnections: () => void }) {
   const { client, repo } = props;
   const host = client.connection.host;
   const repoKey = `${host}/${repoToString(repo)}`.toLowerCase();
@@ -92,7 +92,7 @@ export function Workspace(props: { client: GitHubClient; repo: RepoRef; number: 
         </nav>
         <main class="content">
           {props.number ? (
-            <NoteView client={client} repo={repo} number={props.number} reloadKey={reloadKey} />
+            <NoteView client={client} repo={repo} number={props.number} zoom={props.zoom} reloadKey={reloadKey} />
           ) : (
             <p class="muted pad">{t.note.choose}</p>
           )}

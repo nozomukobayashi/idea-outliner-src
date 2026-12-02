@@ -7,7 +7,7 @@ import { mergeRepos } from './repoSearch';
 
 export type CompletionItem =
   | { kind: 'repo'; value: string }
-  | { kind: 'issue'; value: string; number: number; title: string; state: IssueState };
+  | { kind: 'issue'; value: string; number: number; title: string; state: IssueState; isPullRequest: boolean };
 
 export interface CompletionState {
   key: string | null;
@@ -55,7 +55,14 @@ async function repoItems(client: GitHubClient, query: string): Promise<Completio
 
 async function issueItems(client: GitHubClient, ctx: Extract<CompletionContext, { kind: 'issue' }>): Promise<CompletionItem[]> {
   const found = await searchIssues(client, { owner: ctx.owner, name: ctx.repo }, ctx.query, LIMIT);
-  return found.map((i) => ({ kind: 'issue', value: `${ctx.owner}/${ctx.repo}#${i.number}`, number: i.number, title: i.title, state: i.state }));
+  return found.map((i) => ({
+    kind: 'issue',
+    value: `${ctx.owner}/${ctx.repo}#${i.number}`,
+    number: i.number,
+    title: i.title,
+    state: i.state,
+    isPullRequest: i.isPullRequest,
+  }));
 }
 
 const EMPTY: CompletionState = { key: null, items: [], loading: false };

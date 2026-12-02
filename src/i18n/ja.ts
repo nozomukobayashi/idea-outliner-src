@@ -78,11 +78,26 @@ export const ja = {
         todo: 'TODO 切替',
         delete: '削除',
       },
+      editors: {
+        show: '編集者を表示',
+        hide: '編集者を隠す',
+        you: 'あなた',
+        unsaved: '未保存',
+        unknown: '不明',
+        before: (when: string) => `${when}以前`,
+        tooltip: (who: string, when: string) => `${who} が ${when} に編集`,
+        savedByYou: (who: string) => `${who}（あなた）がこのページを開いた後に保存`,
+        tooltipBefore: (who: string, when: string) => `${who} が ${when} 以前に編集（それより古い履歴は取得していません）`,
+      },
+      zoom: {
+        zoomIn: 'この行にズーム',
+        trail: 'ズーム中の位置',
+      },
       completion: {
         label: '候補',
         loading: '候補を探しています…',
       },
-      shortcuts: 'Enter: 行を追加 / Tab, Shift+Tab: インデント / Alt+↑↓: 並べ替え / Ctrl(⌘)+Enter: TODO 切替 / Ctrl(⌘)+S: 保存',
+      shortcuts: 'Enter: 行を追加 / Tab, Shift+Tab: インデント / Alt+↑↓: 並べ替え / Alt+→←: ズーム / Ctrl(⌘)+Enter: TODO 切替 / Ctrl(⌘)+S: 保存',
     },
     save: {
       saved: '保存済み',
@@ -114,9 +129,10 @@ export const ja = {
       noCategory: 'カテゴリがありません。GitHub の Discussions でカテゴリを作ってください。',
     },
     issues: {
-      heading: 'このノートの Issue',
+      heading: 'このノートの Issue と PR',
       summary: (open: number, closed: number) => `Open ${open} / Closed ${closed}`,
-      empty: 'Issue になった行はまだありません。',
+      empty: 'Issue や PR を参照している行はまだありません。',
+      pr: 'PR',
       states: {
         open: 'Open',
         closed: 'Closed',

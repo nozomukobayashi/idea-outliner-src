@@ -15,3 +15,17 @@ export function formatShort(iso: string, now = new Date()): string {
   if (Number.isNaN(d.getTime())) return '';
   return d.toDateString() === now.toDateString() ? timeFmt.format(d) : dateFmt.format(d);
 }
+
+/** 「3日前」のような表示。30 日を超えたら月日 */
+export function formatRelative(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const minutes = Math.floor((now.getTime() - d.getTime()) / 60000);
+  if (minutes < 1) return 'たった今';
+  if (minutes < 60) return `${minutes}分前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}時間前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}日前`;
+  return d.getFullYear() === now.getFullYear() ? dateFmt.format(d) : dateTimeFmt.format(d).split(' ')[0] ?? '';
+}

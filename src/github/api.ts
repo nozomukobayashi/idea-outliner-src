@@ -56,6 +56,7 @@ export interface IssueInfo {
   state: IssueState;
   title: string;
   url: string;
+  isPullRequest: boolean;
 }
 
 const MAX_REPO_PAGES = 10; // 100 件 × 10 ページまで
@@ -436,7 +437,7 @@ function toIssueInfo(n: RawIssueLike): IssueInfo {
   if (n.__typename === 'PullRequest') state = n.state === 'MERGED' ? 'merged' : n.state === 'CLOSED' ? 'closed' : 'open';
   else if (n.state === 'OPEN') state = 'open';
   else state = n.stateReason === 'NOT_PLANNED' ? 'not_planned' : 'closed';
-  return { state, title: n.title, url: n.url };
+  return { state, title: n.title, url: n.url, isPullRequest: n.__typename === 'PullRequest' };
 }
 
 /**
@@ -465,38 +466,51 @@ export interface IssueCandidate {
   number: number;
   title: string;
   state: IssueState;
+  isPullRequest: boolean;
 }
 
 interface RawCandidate {
+  __typename?: 'Issue' | 'PullRequest';
   number: number;
   title: string;
   state: string;
   stateReason?: string | null;
+  updatedAt?: string;
   repository?: { nameWithOwner: string };
 }
 
-const toCandidate = (n: RawCandidate): IssueCandidate => ({
-  number: n.number,
-  title: n.title,
-  state: n.state === 'OPEN' ? 'open' : n.stateReason === 'NOT_PLANNED' ? 'not_planned' : 'closed',
-});
+function toCandidate(n: RawCandidate): IssueCandidate {
+  const isPullRequest = n.__typename === 'PullRequest';
+  let state: IssueState;
+  if (n.state === 'OPEN') state = 'open';
+  else if (n.state === 'MERGED') state = 'merged';
+  else state = !isPullRequest && n.stateReason === 'NOT_PLANNED' ? 'not_planned' : 'closed';
+  return { number: n.number, title: n.title, state, isPullRequest };
+}
 
-const CANDIDATE_FIELDS = 'number title state stateReason';
+const ISSUE_FIELDS = '__typename number title state stateReason updatedAt';
+const PR_FIELDS = '__typename number title state updatedAt';
 
 /**
- * 行の編集中に `owner/repo#` の候補として出す Issue。
- * 数字だけ（または空）なら最近更新された Issue から番号で絞り、文字なら題名で検索する。見えないリポジトリは空。
+ * 行の編集中に `owner/repo#` の候補として出す Issue と PR。
+ * 数字だけ（または空）なら最近更新されたものから番号で絞り、文字なら題名で検索する。見えないリポジトリは空。
  */
 export async function searchIssues(client: GitHubClient, repo: RepoName, query: string, limit = 8): Promise<IssueCandidate[]> {
   const q = query.trim();
   if (q === '' || /^\d+$/.test(q)) {
-    const exact = q === '' ? '' : `exact: issue(number: ${Number(q)}) { ${CANDIDATE_FIELDS} }`;
+    const exact =
+      q === '' ? '' : `exact: issueOrPullRequest(number: ${Number(q)}) { ... on Issue { ${ISSUE_FIELDS} } ... on PullRequest { ${PR_FIELDS} } }`;
     const { data } = await client.graphqlRaw<{
-      repository: { issues: { nodes: (RawCandidate | null)[] }; exact?: RawCandidate | null } | null;
+      repository: {
+        issues: { nodes: (RawCandidate | null)[] };
+        pullRequests: { nodes: (RawCandidate | null)[] };
+        exact?: RawCandidate | null;
+      } | null;
     }>(
       `query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) {
-          issues(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${CANDIDATE_FIELDS} } }
+          issues(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${ISSUE_FIELDS} } }
+          pullRequests(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_FIELDS} } }
           ${exact}
         }
       }`,
@@ -504,8 +518,11 @@ export async function searchIssues(client: GitHubClient, repo: RepoName, query: 
     );
     const r = data?.repository;
     if (!r) return [];
-    const recent = r.issues.nodes.filter((n): n is RawCandidate => n !== null && String(n.number).startsWith(q));
-    const list = r.exact ? [r.exact, ...recent.filter((n) => n.number !== r.exact?.number)] : recent;
+    const recent = [...r.issues.nodes, ...r.pullRequests.nodes]
+      .filter((n): n is RawCandidate => n !== null && String(n.number).startsWith(q))
+      .sort((x, y) => (y.updatedAt ?? '').localeCompare(x.updatedAt ?? ''));
+    const exactHit = r.exact && 'number' in r.exact ? r.exact : null;
+    const list = exactHit ? [exactHit, ...recent.filter((n) => n.number !== exactHit.number)] : recent;
     return list.slice(0, limit).map(toCandidate);
   }
 
@@ -514,13 +531,62 @@ export async function searchIssues(client: GitHubClient, repo: RepoName, query: 
   const { data } = await client.graphqlRaw<{ search: { nodes: (RawCandidate | Record<string, never> | null)[] } }>(
     `query($q: String!, $limit: Int!) {
       search(type: ISSUE, first: $limit, query: $q) {
-        nodes { ... on Issue { ${CANDIDATE_FIELDS} repository { nameWithOwner } } }
+        nodes {
+          ... on Issue { ${ISSUE_FIELDS} repository { nameWithOwner } }
+          ... on PullRequest { ${PR_FIELDS} repository { nameWithOwner } }
+        }
       }
     }`,
-    { q: `repo:${repo.owner}/${repo.name} is:issue in:title ${words}`, limit },
+    { q: `repo:${repo.owner}/${repo.name} in:title ${words}`, limit },
   );
   const target = `${repo.owner}/${repo.name}`.toLowerCase();
   return (data?.search.nodes ?? [])
     .filter((n): n is RawCandidate => !!n && 'number' in n && n.repository?.nameWithOwner.toLowerCase() === target)
     .map(toCandidate);
+}
+
+/* ------------------------------------------------------------ 編集履歴 */
+
+export interface NoteHistory {
+  /** 古い順の各版 */
+  revisions: { body: string; editor: string | null; at: string }[];
+  /** 取得した版より前の履歴がある */
+  truncated: boolean;
+}
+
+/** ノートの編集履歴（最新 limit 版まで）。一度も編集されていなければ、作成時の本文だけの 1 版 */
+export async function getNoteHistory(client: GitHubClient, noteId: string, limit = 50): Promise<NoteHistory> {
+  const d = await client.graphql<{
+    node: {
+      body?: string;
+      createdAt?: string;
+      author?: { login: string } | null;
+      userContentEdits?: { totalCount: number; nodes: ({ editedAt: string; deletedAt: string | null; editor: { login: string } | null; diff: string | null } | null)[] };
+    } | null;
+  }>(
+    `query($id: ID!, $limit: Int!) {
+      node(id: $id) {
+        ... on Discussion {
+          body createdAt author { login }
+          userContentEdits(first: $limit) { totalCount nodes { editedAt deletedAt editor { login } diff } }
+        }
+      }
+    }`,
+    { id: noteId, limit },
+  );
+  const n = d.node;
+  if (!n) return { revisions: [], truncated: false };
+  const edits = (n.userContentEdits?.nodes ?? []).filter((e): e is NonNullable<typeof e> => e !== null && e.deletedAt === null && e.diff !== null);
+  if (edits.length === 0) {
+    return { revisions: [{ body: n.body ?? '', editor: n.author?.login ?? null, at: n.createdAt ?? '' }], truncated: false };
+  }
+  // 新しい順に返るので、古い順にする
+  const revisions = edits.map((e) => ({ body: e.diff as string, editor: e.editor?.login ?? null, at: e.editedAt })).reverse();
+  return { revisions, truncated: (n.userContentEdits?.totalCount ?? 0) > edits.length };
+}
+
+/** 自分のログイン名 */
+export async function getViewerLogin(client: GitHubClient): Promise<string> {
+  const d = await client.graphql<{ viewer: { login: string } }>('query { viewer { login } }');
+  return d.viewer.login;
 }

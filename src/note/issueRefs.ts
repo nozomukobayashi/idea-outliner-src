@@ -52,3 +52,15 @@ export function uniqueRefs(texts: Iterable<string>): IssueRef[] {
   }
   return out;
 }
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 接続先の Issue / PR の URL なら `owner/repo#番号` を返す（貼り付けたときに参照に変える）。
+ * 別のホストの URL や、Issue / PR 以外の URL は null。
+ */
+export function refFromUrl(text: string, webUrl: string): string | null {
+  const re = new RegExp(`^${escapeRe(webUrl.replace(/\/+$/, ''))}/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)/(?:issues|pull)/(\\d+)(?:[/?#].*)?$`, 'i');
+  const m = re.exec(text.trim());
+  return m ? `${m[1]}/${m[2]}#${m[3]}` : null;
+}

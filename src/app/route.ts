@@ -9,6 +9,8 @@ export interface Route {
   host: string | null;
   repo: RepoRef | null;
   number: number | null;
+  /** ズームしている行の ID */
+  zoom?: string | null;
 }
 
 export const EMPTY_ROUTE: Route = { host: null, repo: null, number: null };
@@ -26,7 +28,9 @@ export function parseRoute(hash: string): Route {
   const repo = parseRepo(`${parts[1]}/${parts[2]}`);
   if (!repo) return { host, repo: null, number: null };
   const n = parts[3] !== undefined && /^\d+$/.test(parts[3]) ? Number(parts[3]) : null;
-  return { host, repo, number: n !== null && n > 0 ? n : null };
+  const number = n !== null && n > 0 ? n : null;
+  const zoom = number !== null && parts[4] !== undefined && /^[A-Za-z0-9_-]+$/.test(parts[4]) ? parts[4] : null;
+  return { host, repo, number, ...(zoom ? { zoom } : {}) };
 }
 
 export function formatRoute(r: Route): string {
@@ -35,6 +39,7 @@ export function formatRoute(r: Route): string {
   if (r.repo) {
     s += `/${encodeURIComponent(r.repo.owner)}/${encodeURIComponent(r.repo.name)}`;
     if (r.number) s += `/${r.number}`;
+    if (r.number && r.zoom) s += `/${encodeURIComponent(r.zoom)}`;
   }
   return s;
 }

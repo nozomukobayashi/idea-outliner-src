@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { connectionFromHost } from '../config/connection';
-import { addComment, buildIssueStatesQuery, createNote, getIssueTarget, getWorkspace, fetchIssueStates, getNote, getNoteBody, listComments, listNotes, listOwnerRepos, listViewerRepos, searchIssues, updateNoteBody } from './api';
+import { addComment, buildIssueStatesQuery, createNote, getIssueTarget, getNoteHistory, getWorkspace, fetchIssueStates, getNote, getNoteBody, listComments, listNotes, listOwnerRepos, listViewerRepos, searchIssues, updateNoteBody } from './api';
 import { createGitHubClient, type FetchLike } from './client';
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -52,10 +52,10 @@ describe('fetchIssueStates', () => {
     );
     const refs = [1, 2, 3, 4, 5].map((number) => ({ owner: 'o', repo: 'r', number }));
     const m = await fetchIssueStates(clientWith(f), [...refs, { owner: 'x', repo: 'gone', number: 9 }]);
-    expect(m.get('o/r#1')).toEqual({ state: 'open', title: 'a', url: 'https://ghe.example.test/o/r/issues/1' });
+    expect(m.get('o/r#1')).toEqual({ state: 'open', title: 'a', url: 'https://ghe.example.test/o/r/issues/1', isPullRequest: false });
     expect(m.get('o/r#2')?.state).toBe('closed');
     expect(m.get('o/r#3')?.state).toBe('not_planned');
-    expect(m.get('o/r#4')?.state).toBe('merged');
+    expect(m.get('o/r#4')).toMatchObject({ state: 'merged', isPullRequest: true });
     expect(m.get('o/r#5')).toBeNull();
     expect(m.get('x/gone#9')).toBeNull();
   });
@@ -199,37 +199,76 @@ describe('見えないリポジトリ', () => {
   });
 });
 
-describe('Issue の補完', () => {
-  const issue = (number: number, title: string, state = 'OPEN', stateReason: string | null = null) => ({ number, title, state, stateReason });
+describe('Issue と PR の補完', () => {
+  const issue = (number: number, title: string, updatedAt: string, state = 'OPEN', stateReason: string | null = null) => ({ __typename: 'Issue', number, title, state, stateReason, updatedAt });
+  const pr = (number: number, title: string, updatedAt: string, state = 'OPEN') => ({ __typename: 'PullRequest', number, title, state, updatedAt });
   const repo = { owner: 'o', name: 'r' };
 
-  it('空なら最近の Issue', async () => {
-    const f = vi.fn<FetchLike>(async () => json({ data: { repository: { issues: { nodes: [issue(12, 'a'), issue(3, 'b', 'CLOSED', 'NOT_PLANNED')] } } } }));
+  it('空なら最近更新された Issue と PR を新しい順に', async () => {
+    const f = vi.fn<FetchLike>(async () =>
+      json({ data: { repository: { issues: { nodes: [issue(12, 'a', '2026-01-02'), issue(3, 'b', '2026-01-01', 'CLOSED', 'NOT_PLANNED')] }, pullRequests: { nodes: [pr(20, 'p', '2026-01-03', 'MERGED')] } } } }),
+    );
     expect(await searchIssues(clientWith(f), repo, '')).toEqual([
-      { number: 12, title: 'a', state: 'open' },
-      { number: 3, title: 'b', state: 'not_planned' },
+      { number: 20, title: 'p', state: 'merged', isPullRequest: true },
+      { number: 12, title: 'a', state: 'open', isPullRequest: false },
+      { number: 3, title: 'b', state: 'not_planned', isPullRequest: false },
     ]);
     expect(sentBody(f).query).not.toContain('exact:');
   });
 
-  it('数字なら番号の前方一致で、ちょうどの番号を先頭にする', async () => {
+  it('数字なら番号の前方一致で、ちょうどの番号（PR でも）を先頭にする', async () => {
     const f = vi.fn<FetchLike>(async () =>
-      json({ data: { repository: { issues: { nodes: [issue(120, 'x'), issue(12, 'y'), issue(5, 'z')] }, exact: issue(12, 'y') } } }),
+      json({ data: { repository: { issues: { nodes: [issue(120, 'x', '2026-01-03'), issue(5, 'z', '2026-01-01')] }, pullRequests: { nodes: [pr(12, 'y', '2026-01-02')] }, exact: pr(12, 'y', '2026-01-02') } } }),
     );
-    expect((await searchIssues(clientWith(f), repo, '12')).map((i) => i.number)).toEqual([12, 120]);
-    expect(sentBody(f).query).toContain('exact: issue(number: 12)');
+    expect((await searchIssues(clientWith(f), repo, '12')).map((i) => [i.number, i.isPullRequest])).toEqual([
+      [12, true],
+      [120, false],
+    ]);
+    expect(sentBody(f).query).toContain('exact: issueOrPullRequest(number: 12)');
   });
 
-  it('文字なら題名で検索し、別のリポジトリの結果は除く', async () => {
+  it('文字なら Issue と PR の題名で検索し、別のリポジトリの結果は除く', async () => {
     const f = vi.fn<FetchLike>(async () =>
-      json({ data: { search: { nodes: [{ ...issue(7, 'ログ出力'), repository: { nameWithOwner: 'o/r' } }, { ...issue(8, '他'), repository: { nameWithOwner: 'x/y' } }, {}] } } }),
+      json({ data: { search: { nodes: [{ ...issue(7, 'ログ出力', 'x'), repository: { nameWithOwner: 'o/r' } }, { ...pr(9, 'ログ修正', 'x', 'CLOSED'), repository: { nameWithOwner: 'o/r' } }, { ...issue(8, '他', 'x'), repository: { nameWithOwner: 'x/y' } }, {}] } } }),
     );
-    expect(await searchIssues(clientWith(f), repo, 'ログ "repo:x/y"')).toEqual([{ number: 7, title: 'ログ出力', state: 'open' }]);
-    expect(sentBody(f).variables.q).toBe('repo:o/r is:issue in:title ログ  repo:x/y');
+    expect(await searchIssues(clientWith(f), repo, 'ログ "repo:x/y"')).toEqual([
+      { number: 7, title: 'ログ出力', state: 'open', isPullRequest: false },
+      { number: 9, title: 'ログ修正', state: 'closed', isPullRequest: true },
+    ]);
+    expect(sentBody(f).variables.q).toBe('repo:o/r in:title ログ  repo:x/y');
   });
 
   it('見えないリポジトリは空', async () => {
     const f = vi.fn<FetchLike>(async () => json({ data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: 'x' }] }));
     expect(await searchIssues(clientWith(f), repo, '')).toEqual([]);
+  });
+});
+
+describe('編集履歴', () => {
+  const edit = (editedAt: string, login: string | null, diff: string | null, deletedAt: string | null = null) => ({ editedAt, deletedAt, editor: login ? { login } : null, diff });
+
+  it('新しい順の履歴を古い順にし、削除された版は除く', async () => {
+    const f = vi.fn<FetchLike>(async () =>
+      json({ data: { node: { body: 'v3', createdAt: 't0', author: { login: 'alice' }, userContentEdits: { totalCount: 3, nodes: [edit('t3', 'carol', 'v3'), edit('t2', 'bob', null, 'td'), edit('t1', 'alice', 'v1')] } } } }),
+    );
+    expect(await getNoteHistory(clientWith(f), 'D')).toEqual({
+      revisions: [
+        { body: 'v1', editor: 'alice', at: 't1' },
+        { body: 'v3', editor: 'carol', at: 't3' },
+      ],
+      truncated: true,
+    });
+  });
+
+  it('一度も編集されていなければ、作成時の本文だけ', async () => {
+    const f = vi.fn<FetchLike>(async () => json({ data: { node: { body: '- a', createdAt: 't0', author: { login: 'alice' }, userContentEdits: { totalCount: 0, nodes: [] } } } }));
+    expect(await getNoteHistory(clientWith(f), 'D')).toEqual({ revisions: [{ body: '- a', editor: 'alice', at: 't0' }], truncated: false });
+  });
+
+  it('上限を超えた分があれば truncated', async () => {
+    const f = vi.fn<FetchLike>(async () => json({ data: { node: { body: 'x', createdAt: 't0', author: null, userContentEdits: { totalCount: 80, nodes: [edit('t2', 'a', 'x')] } } } }));
+    const r = await getNoteHistory(clientWith(f), 'D', 1);
+    expect(r.truncated).toBe(true);
+    expect(sentBody(f).variables).toEqual({ id: 'D', limit: 1 });
   });
 });

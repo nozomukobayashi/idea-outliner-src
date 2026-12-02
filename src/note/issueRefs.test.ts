@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findIssueRefs, refKey, uniqueRefs } from './issueRefs';
+import { findIssueRefs, refFromUrl, refKey, uniqueRefs } from './issueRefs';
 
 const refs = (t: string) => findIssueRefs(t).map((r) => `${r.owner}/${r.repo}#${r.number}`);
 
@@ -36,5 +36,32 @@ describe('findIssueRefs', () => {
 describe('uniqueRefs', () => {
   it('大文字小文字を無視して重複を除く', () => {
     expect(uniqueRefs(['O/R#1 o/r#1', 'o/r#2']).map(refKey)).toEqual(['o/r#1', 'o/r#2']);
+  });
+});
+
+describe('refFromUrl', () => {
+  const web = 'https://ghe.example.test';
+  it.each([
+    ['https://ghe.example.test/team-a/web/issues/12', 'team-a/web#12'],
+    ['https://ghe.example.test/team-a/web/pull/34', 'team-a/web#34'],
+    ['https://ghe.example.test/team-a/web/pull/34/files', 'team-a/web#34'],
+    ['https://ghe.example.test/team-a/web/issues/12#issuecomment-1', 'team-a/web#12'],
+    ['  https://ghe.example.test/team-a/my.repo/issues/5?x=1  ', 'team-a/my.repo#5'],
+  ])('%s', (url, expected) => {
+    expect(refFromUrl(url, web)).toBe(expected);
+  });
+
+  it.each([
+    'https://other.example.test/team-a/web/issues/12',
+    'https://ghe.example.test/team-a/web/discussions/12',
+    'https://ghe.example.test/team-a/web',
+    'see https://ghe.example.test/team-a/web/issues/12',
+    'https://ghe.example.test.evil.test/team-a/web/issues/12',
+  ])('変換しない: %s', (url) => {
+    expect(refFromUrl(url, web)).toBeNull();
+  });
+
+  it('github.com', () => {
+    expect(refFromUrl('https://github.com/o/r/pull/1', 'https://github.com')).toBe('o/r#1');
   });
 });

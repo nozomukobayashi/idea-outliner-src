@@ -246,6 +246,17 @@ export function mergeIntoPrevious(doc: NoteDoc, id: string, prevId: string): Ins
   return { doc: { ...doc, entries }, focusId: prevId, caret };
 }
 
+/** 親の最初または最後の子として空の行を足す（ズーム中の Enter と「行を追加」） */
+export function insertChild(doc: NoteDoc, parentId: string, position: 'first' | 'last', generateId: IdGenerator = defaultGenerateId): InsertResult {
+  const i = indexOfItem(doc.entries, parentId);
+  const parent = asItem(doc.entries[i]);
+  if (!parent) return { doc, focusId: parentId, caret: 0 };
+  const created = newItem(doc, { depth: parent.depth + 1, checked: parent.checked === null ? null : false, text: '' }, generateId);
+  const entries = [...doc.entries];
+  entries.splice(position === 'first' ? i + 1 : subtreeEnd(entries, i), 0, created);
+  return { doc: { ...doc, entries }, focusId: created.id, caret: 0 };
+}
+
 /** 新規ノートの本文 */
 export function newNoteBody(generateId: IdGenerator = defaultGenerateId): string {
   return `<!-- idea-outliner:v1 {} -->\n\n- <!-- id:${generateId(new Set())} -->\n`;

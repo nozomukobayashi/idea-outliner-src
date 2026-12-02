@@ -12,6 +12,8 @@ export interface ChipInfo {
   state: ChipState;
   url: string;
   title?: string;
+  /** PR なら true（見た目を変える） */
+  isPullRequest?: boolean;
 }
 
 export interface RenderOptions {
@@ -80,7 +82,7 @@ function insertChips(root: DocumentFragment, opts: RenderOptions): void {
       if (!info || !/^https?:\/\//.test(info.url)) continue;
       frag.append(text.slice(pos, m.start));
       const a = doc.createElement('a');
-      a.className = `chip chip-${info.state}`;
+      a.className = `chip chip-${info.state}${info.isPullRequest ? ' chip-pr' : ''}`;
       a.href = info.url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';

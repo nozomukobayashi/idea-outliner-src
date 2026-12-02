@@ -6,6 +6,7 @@ interface Prefs {
   lastHost: string | null;
   recent: Record<string, string[]>; // host → owner/name[]
   issueRepo?: Record<string, string>; // host → 前回 Issue を作ったリポジトリ
+  hideEditors?: boolean; // 行の編集者を隠す
 }
 
 const DEFAULT: Prefs = { connections: [], lastHost: null, recent: {} };
@@ -38,6 +39,12 @@ export const lastIssueRepo = (host: string): string | null => load().issueRepo?.
 export function rememberIssueRepo(host: string, nameWithOwner: string): void {
   const p = load();
   save({ ...p, issueRepo: { ...p.issueRepo, [host]: nameWithOwner } });
+}
+
+export const editorsVisible = (): boolean => !load().hideEditors;
+
+export function setEditorsVisible(visible: boolean): void {
+  save({ ...load(), hideEditors: !visible });
 }
 
 const collapsedKey = (noteKey: string) => `collapsed:${noteKey}`;

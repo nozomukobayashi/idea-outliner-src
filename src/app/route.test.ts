@@ -22,3 +22,26 @@ describe('parseRoute', () => {
     expect(parseRoute(formatRoute(r))).toEqual(r);
   });
 });
+
+describe('ズーム', () => {
+  it('ノート番号の後ろの行 ID を読む', () => {
+    expect(parseRoute('#/ghe.example.test/team-a/ideas/12/k3f9')).toEqual({
+      host: 'ghe.example.test',
+      repo: { owner: 'team-a', name: 'ideas' },
+      number: 12,
+      zoom: 'k3f9',
+    });
+  });
+
+  it('不正な行 ID やノート番号がないときは無視する', () => {
+    expect(parseRoute('#/ghe.example.test/team-a/ideas/12/a b').zoom).toBeUndefined();
+    expect(parseRoute('#/ghe.example.test/team-a/ideas/x/k3f9').zoom).toBeUndefined();
+  });
+
+  it('formatRoute と往復する', () => {
+    const r = { host: 'ghe.example.test', repo: { owner: 'team-a', name: 'ideas' }, number: 3, zoom: 'k3f9' };
+    expect(formatRoute(r)).toBe('#/ghe.example.test/team-a/ideas/3/k3f9');
+    expect(parseRoute(formatRoute(r))).toEqual(r);
+    expect(formatRoute({ ...r, zoom: null })).toBe('#/ghe.example.test/team-a/ideas/3');
+  });
+});

@@ -445,6 +445,42 @@ select.block { display: block; width: 100%; margin-top: 4px; font-weight: normal
 .check-row { display: flex; gap: 6px; align-items: center; font-weight: normal; }
 .check-row input { display: inline; width: auto; margin: 0; }
 
+.chip-pr::before { border-radius: 2px; }
+.pr-badge { font-size: 0.7rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
+
+/* ---------- ズーム ---------- */
+
+.toggle-space { flex-shrink: 0; width: 18px; height: 18px; }
+a.bullet { display: block; border-radius: 50%; }
+a.bullet:hover { background: var(--border); text-decoration: none; }
+a.bullet.has-hidden::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--border);
+  opacity: 0.6;
+  z-index: -1;
+}
+.breadcrumb { display: flex; flex-wrap: wrap; gap: 4px; font-size: 0.85rem; margin-bottom: 6px; }
+.breadcrumb-sep { color: var(--muted); margin: 0 2px; }
+.zoom-root-wrap { margin-bottom: 8px; }
+.outline-row.zoom-root .outline-text, .outline-row.zoom-root .outline-input { font-size: 1.25rem; font-weight: 600; }
+
+/* ---------- 行の編集者 ---------- */
+
+.editor-mark {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-top: 3px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.editor-mark + .row-actions { margin-left: 4px; }
+@media (max-width: 700px) { .editor-mark { display: none; } }
+
 /* ---------- 入力補完 ---------- */
 
 .outline-line { position: relative; }

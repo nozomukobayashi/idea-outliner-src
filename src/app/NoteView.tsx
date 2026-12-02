@@ -1,11 +1,13 @@
 /** ノートの読み込みと、アウトラインの表示・編集 */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { RepoRef } from '../config/repo';
-import { addComment, fetchIssueStates, getNote, getNoteBody, listComments, updateNoteBody, type IssueInfo, type Note, type NoteComment } from '../github/api';
+import { computeBlame, lineContent, type Attribution } from '../note/blame';
+import { issueTitle } from '../note/issueDraft';
+import { addComment, fetchIssueStates, getNote, getNoteBody, getNoteHistory, getViewerLogin, listComments, updateNoteBody, type IssueInfo, type Note, type NoteComment } from '../github/api';
 import type { GitHubClient } from '../github/client';
 import { ja } from '../i18n/ja';
-import { hasPendingIdAssignments, normalizeItemText, noteItems, type ItemEntry } from '../note/format';
-import { findIssueRefs, refKey, uniqueRefs, type IssueRef } from '../note/issueRefs';
+import { hasPendingIdAssignments, normalizeItemText, noteItems, parseNote, type ItemEntry } from '../note/format';
+import { findIssueRefs, refFromUrl, refKey, uniqueRefs, type IssueRef } from '../note/issueRefs';
 import { buildLineComment, groupComments } from '../note/lineComment';
 import { applyCompletion, completionContext, completionKey } from '../note/completion';
 import {
@@ -14,6 +16,7 @@ import {
   deleteItem,
   indentItem,
   indexOfItem,
+  insertChild,
   mergeIntoPrevious,
   moveDown,
   moveUp,
@@ -30,17 +33,18 @@ import { ConflictDialog } from './ConflictDialog';
 import { DiscussionPane } from './DiscussionPane';
 import { PromoteDialog } from './PromoteDialog';
 import { useCompletion, type CompletionItem } from './useCompletion';
-import { formatDateTime } from './datetime';
+import { formatDateTime, formatRelative } from './datetime';
 import { ErrorMessage } from './ErrorMessage';
 import { useAsync } from './hooks';
 import { NoteDeletedError, openSession, type NoteSession } from './noteSession';
-import { loadCollapsed, saveCollapsed } from './prefs';
+import { editorsVisible, loadCollapsed, saveCollapsed, setEditorsVisible } from './prefs';
+import { formatRoute } from './route';
 
 const t = ja.app.note;
 const stateLabel = (s: ChipState) => ja.app.issues.states[s];
 const DONE_STATES = new Set<ChipState>(['closed', 'not_planned', 'merged']);
 
-export function NoteView(props: { client: GitHubClient; repo: RepoRef; number: number; reloadKey: number }) {
+export function NoteView(props: { client: GitHubClient; repo: RepoRef; number: number; zoom: string | null; reloadKey: number }) {
   const { client, repo, number } = props;
   const noteKey = `${client.connection.host}/${repo.owner}/${repo.name}/${number}`;
   const note = useAsync(() => getNote(client, repo, number), [client, noteKey, props.reloadKey]);
@@ -57,7 +61,7 @@ export function NoteView(props: { client: GitHubClient; repo: RepoRef; number: n
   if (note.status === 'loading') return <div class="note-main muted pad">{ja.app.topbar.loading}</div>;
   if (note.status === 'error') return <div class="note-main pad"><ErrorMessage error={note.error} /></div>;
   if (!note.data || !session) return <div class="note-main pad muted">{t.notFound}</div>;
-  return <NoteEditor key={noteKey} client={client} note={note.data} noteKey={noteKey} session={session} />;
+  return <NoteEditor key={noteKey} client={client} repo={repo} note={note.data} noteKey={noteKey} session={session} zoomId={props.zoom} />;
 }
 
 function useSession(session: NoteSession): void {
@@ -70,7 +74,7 @@ interface Editing {
   caret: number;
 }
 
-function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; session: NoteSession }) {
+function NoteEditor(props: { client: GitHubClient; repo: RepoRef; note: Note; noteKey: string; session: NoteSession; zoomId: string | null }) {
   const { client, note: n, noteKey, session } = props;
   const conn = client.connection;
   useSession(session);
@@ -155,13 +159,75 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
     const k = refKey(r);
     if (!lastIssues.current.has(k)) return { state: issues.status === 'error' ? 'unknown' : 'loading', url: issueUrl(r) };
     const info = lastIssues.current.get(k);
-    return info ? { state: info.state, url: info.url, title: info.title } : { state: 'unknown', url: issueUrl(r) };
+    return info
+      ? { state: info.state, url: info.url, title: info.isPullRequest ? `${ja.app.issues.pr}: ${info.title}` : info.title, isPullRequest: info.isPullRequest }
+      : { state: 'unknown', url: issueUrl(r) };
   };
   const renderOpts: RenderOptions = { chipFor: infoFor, stateLabel };
 
-  const rows = buildRows(doc.entries, collapsed);
-  const visible = rows.flatMap((r) => (r.kind === 'item' ? [r] : []));
-  const parents = parentIds(doc.entries);
+  // ズーム: 見出しの行の子孫だけを表示する。見つからなければ（削除されたなど）全体を表示する
+  const zoomHref = (id: string | null) => formatRoute({ host: conn.host, repo: props.repo, number: n.number, zoom: id });
+  const zoomIndex = props.zoomId ? indexOfItem(doc.entries, props.zoomId) : -1;
+  const zoomRoot = zoomIndex >= 0 ? (doc.entries[zoomIndex] as ItemEntry) : null;
+  const scope = zoomRoot ? doc.entries.slice(zoomIndex + 1, subtreeEnd(doc.entries, zoomIndex)) : doc.entries;
+  const depthOffset = zoomRoot ? zoomRoot.depth + 1 : 0;
+  const zoomTrail: ItemEntry[] = [];
+  for (let p = zoomIndex >= 0 ? parentIndex(doc.entries, zoomIndex) : null; p !== null; p = parentIndex(doc.entries, p)) {
+    zoomTrail.unshift(doc.entries[p] as ItemEntry);
+  }
+  useEffect(() => {
+    if (props.zoomId && !zoomRoot) location.replace(zoomHref(null));
+  }, [props.zoomId, zoomRoot === null]);
+
+  const rows = buildRows(scope, collapsed);
+  const visibleRows = rows.flatMap((r) => (r.kind === 'item' ? [r] : []));
+  const visible = zoomRoot ? [{ kind: 'item' as const, item: zoomRoot, hasChildren: visibleRows.length > 0, collapsed: false }, ...visibleRows] : visibleRows;
+  const parents = parentIds(scope);
+
+  /** ズーム中に、表示範囲の外に出す操作はしない */
+  const canRestructure = (id: string, op: 'indent' | 'outdent' | 'move'): boolean => {
+    if (!zoomRoot) return true;
+    if (id === zoomRoot.id) return false;
+    if (op !== 'outdent') return true;
+    const item = session.doc.entries[indexOfItem(session.doc.entries, id)];
+    return !!item && item.kind === 'item' && item.depth > zoomRoot.depth + 1;
+  };
+  // 行の編集者: 開いたときの履歴から割り出し、その後の自分の保存と未保存の変更を重ねる
+  const [showEditors, setShowEditors] = useState(editorsVisible);
+  const history = useAsync(showEditors ? () => getNoteHistory(client, n.id) : null, [n.id, showEditors]);
+  const viewer = useAsync(showEditors ? () => getViewerLogin(client) : null, [client, showEditors]);
+  const blame = useMemo(() => {
+    if (history.status !== 'ok' || history.data.revisions.length === 0) return null;
+    const last = history.data.revisions[history.data.revisions.length - 1] as { body: string };
+    const lastContent = new Map(noteItems(parseNote(last.body)).flatMap((i) => (i.source?.id ? [[i.source.id, lineContent(i)] as const] : [])));
+    return { ...computeBlame(history.data.revisions, history.data.truncated), lastContent };
+  }, [history]);
+  const baseContent = useMemo(() => new Map(noteItems(session.base).map((i) => [i.id, { content: lineContent(i), written: i.source?.id === i.id }])), [session.base]);
+  const editorMark = (item: ItemEntry): { text: string; title: string } | null => {
+    if (!showEditors || !blame) return null;
+    const te = t.editors;
+    const content = lineContent(item);
+    const base = baseContent.get(item.id);
+    if (!base || base.content !== content) return { text: te.unsaved, title: te.unsaved };
+    let attr: Attribution | undefined;
+    if (base.written) {
+      // 履歴の最新版と中身が違えば、開いた後に自分が保存した行
+      if (blame.lastContent.get(item.id) !== content) {
+        const me = viewer.status === 'ok' ? viewer.data : te.you;
+        return { text: te.you, title: te.savedByYou(me) };
+      }
+      attr = blame.byId.get(item.id);
+    } else {
+      attr = blame.byContent.get(content)?.[0];
+    }
+    if (!attr) return null;
+    const name = attr.editor ?? te.unknown;
+    const when = formatRelative(attr.at);
+    return attr.approximate
+      ? { text: `${name} · ${te.before(when)}`, title: te.tooltipBefore(name, formatDateTime(attr.at)) }
+      : { text: `${name} · ${when}`, title: te.tooltip(name, formatDateTime(attr.at)) };
+  };
+
   const isDone = (item: ItemEntry) => {
     if (item.checked === true) return true;
     const lineRefs = findIssueRefs(item.text);
@@ -251,17 +317,31 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
         focusRow(id, start);
         return;
       }
+      // ズームの見出しで Enter したら、最初の子を足す（見出しの外に兄弟を作らない）
+      if (zoomRoot && id === zoomRoot.id) {
+        const r = insertChild(session.doc, id, 'first');
+        session.edit(r.doc);
+        focusRow(r.focusId, r.caret);
+        return;
+      }
       const cut = start === end ? session.doc : setItemText(session.doc, id, item.text.slice(0, start) + item.text.slice(end));
       const r = splitItem(cut, id, start, hasChildren && !isCollapsed);
       session.edit(r.doc);
       focusRow(r.focusId, r.caret);
     } else if (e.key === 'Tab') {
       e.preventDefault();
+      if (!canRestructure(id, e.shiftKey ? 'outdent' : 'indent')) return;
       session.edit(e.shiftKey ? outdentItem(session.doc, id) : indentItem(session.doc, id));
       revealParent(id);
       focusRow(id, start);
+    } else if (e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      // Alt+→ でこの行にズーム、Alt+← で一つ上に戻る
+      e.preventDefault();
+      if (e.key === 'ArrowRight') location.hash = zoomHref(id);
+      else if (zoomRoot) location.hash = zoomHref(zoomTrail[zoomTrail.length - 1]?.id ?? null);
     } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
+      if (!canRestructure(id, 'move')) return;
       session.edit(e.key === 'ArrowUp' ? moveUp(session.doc, id) : moveDown(session.doc, id));
       focusRow(id, start);
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -293,6 +373,54 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
     }
   };
 
+  const renderRow = (item: ItemEntry, hasChildren: boolean, isCollapsed: boolean, isRoot = false) => (
+      <OutlineRow
+        key={item.id}
+        depth={item.depth - depthOffset}
+        zoomHref={zoomHref(item.id)}
+        isZoomRoot={isRoot}
+        item={item}
+        hasChildren={hasChildren}
+        collapsed={isCollapsed}
+        done={isDone(item)}
+        renderOpts={renderOpts}
+        canEdit={canEdit}
+        onPromote={canPromote(item) ? () => startPromote(item.id) : null}
+        commentCount={groups.byLine.get(item.id)?.length ?? 0}
+        editorMark={editorMark(item)}
+        selected={selectedId === item.id}
+        onComment={() => selectLine(item.id)}
+        editing={editing?.id === item.id ? editing : null}
+        onToggle={() => toggle(item.id)}
+        onCheck={() => session.edit(toggleChecked(session.doc, item.id))}
+        onStartEdit={() => focusRow(item.id, item.text.length)}
+        onInput={(text, caret) => {
+          setCaretPos(caret);
+          const next = setItemText(session.doc, item.id, text);
+          session.edit(next);
+          // 行頭の [ ] が TODO に変わると文字数が変わるので、カーソルを合わせ直す
+          const after = next.entries[indexOfItem(next.entries, item.id)] as ItemEntry;
+          if (after.text !== text) focusRow(item.id, Math.max(0, caret - (text.length - after.text.length)));
+        }}
+        onCaret={(caret) => {
+          if (editing?.id === item.id) editing.caret = caret;
+          setCaretPos(caret);
+        }}
+        webUrl={conn.webUrl}
+        onReplace={(text, caret) => {
+          session.edit(setItemText(session.doc, item.id, text));
+          focusRow(item.id, caret);
+        }}
+        completion={
+          editing?.id === item.id && activeCtx
+            ? { items: completion.items, loading: completion.loading, index: pick, onPick: acceptCompletion }
+            : null
+        }
+        onKeyDown={(e) => onKeyDown(e, item, hasChildren, isCollapsed)}
+        onBlur={() => setEditing((cur) => (cur?.id === item.id ? null : cur))}
+      />
+  );
+
   const act = (fn: (id: string) => void) => (e: Event) => {
     e.preventDefault();
     if (editing) fn(editing.id);
@@ -315,6 +443,16 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
           </div>
           <div class="row">
             {canEdit && <SaveStatusView session={session} />}
+            <button
+              type="button"
+              class="small"
+              onClick={() => {
+                setEditorsVisible(!showEditors);
+                setShowEditors(!showEditors);
+              }}
+            >
+              {showEditors ? t.editors.hide : t.editors.show}
+            </button>
             {parents.length > 0 && (
               <>
                 <button type="button" class="small" onClick={() => updateCollapsed(new Set())}>
@@ -340,10 +478,10 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
 
         {canEdit && (
           <div class="line-actions row" role="toolbar" aria-label={t.actions.label} hidden={!editing}>
-            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { session.edit(outdentItem(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.outdent}</button>
-            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { session.edit(indentItem(session.doc, id)); revealParent(id); focusRow(id, editing?.caret ?? 0); })}>{t.actions.indent}</button>
-            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { session.edit(moveUp(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.moveUp}</button>
-            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { session.edit(moveDown(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.moveDown}</button>
+            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { if (canRestructure(id, 'outdent')) session.edit(outdentItem(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.outdent}</button>
+            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { if (canRestructure(id, 'indent')) session.edit(indentItem(session.doc, id)); revealParent(id); focusRow(id, editing?.caret ?? 0); })}>{t.actions.indent}</button>
+            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { if (canRestructure(id, 'move')) session.edit(moveUp(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.moveUp}</button>
+            <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { if (canRestructure(id, 'move')) session.edit(moveDown(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.moveDown}</button>
             <button type="button" class="small" onMouseDown={keepFocus} onClick={act((id) => { session.edit(cycleChecked(session.doc, id)); focusRow(id, editing?.caret ?? 0); })}>{t.actions.todo}</button>
             {editingItem && canPromote(editingItem) && (
               <button type="button" class="small" onMouseDown={keepFocus} onClick={act(startPromote)}>{ja.app.promote.button}</button>
@@ -352,48 +490,25 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
           </div>
         )}
 
-        {rows.length === 0 && <p class="muted">{t.empty}</p>}
+        {zoomRoot && (
+          <nav class="breadcrumb" aria-label={t.zoom.trail}>
+            <a href={zoomHref(null)}>{n.title}</a>
+            {zoomTrail.map((p) => (
+              <span key={p.id}>
+                <span class="breadcrumb-sep" aria-hidden="true">›</span>
+                <a href={zoomHref(p.id)}>{issueTitle(p.text) || t.emptyLine}</a>
+              </span>
+            ))}
+          </nav>
+        )}
+        {zoomRoot && <div class="outline zoom-root-wrap">{renderRow(zoomRoot, visibleRows.length > 0, false, true)}</div>}
+        {rows.length === 0 && !zoomRoot && <p class="muted">{t.empty}</p>}
         <div class="outline" role="tree">
           {rows.map((row, i) =>
             row.kind === 'memo' ? (
               <div key={`memo-${i}`} class="memo markdown" dangerouslySetInnerHTML={{ __html: renderBlock(row.memo.lines.join('\n'), renderOpts) }} />
             ) : (
-              <OutlineRow
-                key={row.item.id}
-                item={row.item}
-                hasChildren={row.hasChildren}
-                collapsed={row.collapsed}
-                done={isDone(row.item)}
-                renderOpts={renderOpts}
-                canEdit={canEdit}
-                onPromote={canPromote(row.item) ? () => startPromote(row.item.id) : null}
-                commentCount={groups.byLine.get(row.item.id)?.length ?? 0}
-                selected={selectedId === row.item.id}
-                onComment={() => selectLine(row.item.id)}
-                editing={editing?.id === row.item.id ? editing : null}
-                onToggle={() => toggle(row.item.id)}
-                onCheck={() => session.edit(toggleChecked(session.doc, row.item.id))}
-                onStartEdit={() => focusRow(row.item.id, row.item.text.length)}
-                onInput={(text, caret) => {
-                  setCaretPos(caret);
-                  const next = setItemText(session.doc, row.item.id, text);
-                  session.edit(next);
-                  // 行頭の [ ] が TODO に変わると文字数が変わるので、カーソルを合わせ直す
-                  const after = next.entries[indexOfItem(next.entries, row.item.id)] as ItemEntry;
-                  if (after.text !== text) focusRow(row.item.id, Math.max(0, caret - (text.length - after.text.length)));
-                }}
-                onCaret={(caret) => {
-                  if (editing?.id === row.item.id) editing.caret = caret;
-                  setCaretPos(caret);
-                }}
-                completion={
-                  editing?.id === row.item.id && activeCtx
-                    ? { items: completion.items, loading: completion.loading, index: pick, onPick: acceptCompletion }
-                    : null
-                }
-                onKeyDown={(e) => onKeyDown(e, row.item, row.hasChildren, row.collapsed)}
-                onBlur={() => setEditing((cur) => (cur?.id === row.item.id ? null : cur))}
-              />
+              renderRow(row.item, row.hasChildren, row.collapsed)
             ),
           )}
         </div>
@@ -404,7 +519,7 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
               type="button"
               class="small add-line"
               onClick={() => {
-                const r = appendItem(session.doc);
+                const r = zoomRoot ? insertChild(session.doc, zoomRoot.id, 'last') : appendItem(session.doc);
                 session.edit(r.doc);
                 focusRow(r.focusId, r.caret);
               }}
@@ -435,7 +550,13 @@ function NoteEditor(props: { client: GitHubClient; note: Note; noteKey: string; 
                 const info = infoFor(r);
                 return (
                   <li key={refKey(r)}>
-                    <a class={`chip chip-${info.state}`} href={info.url} target="_blank" rel="noopener noreferrer" title={stateLabel(info.state)}>
+                    <a
+                      class={`chip chip-${info.state}${info.isPullRequest ? ' chip-pr' : ''}`}
+                      href={info.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={stateLabel(info.state)}
+                    >
                       {`${r.owner}/${r.repo}#${r.number}`}
                     </a>
                     <span class="issue-title">{info.title ?? stateLabel(info.state)}</span>
@@ -498,6 +619,10 @@ function SaveStatusView({ session }: { session: NoteSession }) {
 
 function OutlineRow(props: {
   item: ItemEntry;
+  /** 表示上の深さ（ズーム中は見出しからの深さ） */
+  depth: number;
+  zoomHref: string;
+  isZoomRoot: boolean;
   hasChildren: boolean;
   collapsed: boolean;
   done: boolean;
@@ -516,6 +641,9 @@ function OutlineRow(props: {
   onKeyDown: (e: KeyboardEvent) => void;
   onBlur: () => void;
   completion: CompletionView | null;
+  webUrl: string;
+  onReplace: (text: string, caret: number) => void;
+  editorMark: { text: string; title: string } | null;
 }) {
   const { item, editing } = props;
   const contHtml = useMemo(
@@ -524,22 +652,28 @@ function OutlineRow(props: {
   );
   return (
     <div
-      class={`outline-row${props.done && !editing ? ' done' : ''}${props.selected ? ' selected' : ''}`}
-      style={{ '--depth': item.depth }}
+      class={`outline-row${props.done && !editing ? ' done' : ''}${props.selected ? ' selected' : ''}${props.isZoomRoot ? ' zoom-root' : ''}`}
+      style={{ '--depth': props.depth }}
       role="treeitem"
-      aria-level={item.depth + 1}
+      aria-level={props.depth + 1}
       aria-expanded={props.hasChildren ? !props.collapsed : undefined}
     >
       <div class="outline-line">
-        {props.hasChildren ? (
-          <button
-            type="button"
-            class={`toggle${props.collapsed ? ' is-collapsed' : ''}`}
-            aria-label={props.collapsed ? t.expand : t.collapse}
-            onClick={props.onToggle}
-          />
-        ) : (
-          <span class="bullet" aria-hidden="true" />
+        {!props.isZoomRoot && (
+          <>
+            {props.hasChildren ? (
+              <button
+                type="button"
+                class={`toggle${props.collapsed ? ' is-collapsed' : ''}`}
+                aria-label={props.collapsed ? t.expand : t.collapse}
+                onClick={props.onToggle}
+              />
+            ) : (
+              <span class="toggle-space" aria-hidden="true" />
+            )}
+            {/* バレットはこの行へのズーム。リンクなので新しいタブでも開ける */}
+            <a class={`bullet${props.hasChildren && props.collapsed ? ' has-hidden' : ''}`} href={props.zoomHref} aria-label={t.zoom.zoomIn} title={t.zoom.zoomIn} />
+          </>
         )}
         {item.checked !== null && (
           <input
@@ -559,9 +693,16 @@ function OutlineRow(props: {
             onKeyDown={props.onKeyDown}
             onBlur={props.onBlur}
             completion={props.completion}
+            webUrl={props.webUrl}
+            onReplace={props.onReplace}
           />
         ) : (
           <RenderedText item={item} renderOpts={props.renderOpts} canEdit={props.canEdit} onStartEdit={props.onStartEdit} />
+        )}
+        {!editing && props.editorMark && (
+          <span class="editor-mark" title={props.editorMark.title}>
+            {props.editorMark.text}
+          </span>
         )}
         {!editing && (
           <span class="row-actions">
@@ -615,6 +756,8 @@ function LineInput(props: {
   onKeyDown: (e: KeyboardEvent) => void;
   onBlur: () => void;
   completion: CompletionView | null;
+  webUrl: string;
+  onReplace: (text: string, caret: number) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -652,6 +795,15 @@ function LineInput(props: {
         onSelect={(e) => props.onCaret(e.currentTarget.selectionStart)}
         onKeyDown={props.onKeyDown}
         onBlur={props.onBlur}
+        // 接続先の Issue / PR の URL を貼り付けたら owner/repo#番号 にする
+        onPaste={(e) => {
+          const ref = refFromUrl(e.clipboardData?.getData('text/plain') ?? '', props.webUrl);
+          if (!ref) return;
+          e.preventDefault();
+          const ta = e.currentTarget;
+          const next = ta.value.slice(0, ta.selectionStart) + ref + ta.value.slice(ta.selectionEnd);
+          props.onReplace(next, ta.selectionStart + ref.length);
+        }}
       />
       {open && c && (
         <ul class="completion" role="listbox" aria-label={t.completion.label}>
@@ -674,7 +826,8 @@ function LineInput(props: {
                   <span class="mono">{it.value}</span>
                 ) : (
                   <>
-                    <span class={`chip chip-${it.state}`}>#{it.number}</span>
+                    <span class={`chip chip-${it.state}${it.isPullRequest ? ' chip-pr' : ''}`}>#{it.number}</span>
+                    {it.isPullRequest && <span class="pr-badge">{ja.app.issues.pr}</span>}
                     <span class="completion-title">{it.title}</span>
                   </>
                 )}

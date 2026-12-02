@@ -5,6 +5,7 @@ import {
   cycleChecked,
   deleteItem,
   indentItem,
+  insertChild,
   mergeIntoPrevious,
   moveDown,
   moveUp,
@@ -279,5 +280,22 @@ describe('手編集の書式の上で編集しても構造が崩れない', () =
       }
       if (serializeNote(again) !== body) throw new Error(`2 回目で差分:\n${body}`);
     }
+  });
+});
+
+describe('insertChild', () => {
+  it('最初の子・最後の子を足す', () => {
+    expect(shape(insertChild(doc(), 'a', 'first', seq()).doc)).toEqual(['a', ' new0', ' b', '  c', ' d', 'e']);
+    expect(shape(insertChild(doc(), 'a', 'last', seq()).doc)).toEqual(['a', ' b', '  c', ' d', ' new0', 'e']);
+  });
+
+  it('子のない行にも足せる', () => {
+    const r = insertChild(doc(), 'e', 'first', seq());
+    expect(shape(r.doc)).toEqual(['a', ' b', '  c', ' d', 'e', ' new0']);
+    expect(r.focusId).toBe('new0');
+  });
+
+  it('TODO の親からは未完了の TODO ができる', () => {
+    expect(noteItems(insertChild(doc('- [x] t <!-- id:a -->\n'), 'a', 'last', seq()).doc)[1]?.checked).toBe(false);
   });
 });

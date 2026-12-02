@@ -73,3 +73,10 @@ describe('dedent', () => {
     expect(dedent(['', '  段落', '    続き'])).toBe('\n段落\n  続き');
   });
 });
+
+describe('PR のチップ', () => {
+  it('PR は見た目を変える', () => {
+    const html = renderInline('o/r#3', { chipFor: () => ({ state: 'merged', url: 'https://ghe.example.test/o/r/pull/3', isPullRequest: true }) });
+    expect(html).toContain('class="chip chip-merged chip-pr"');
+  });
+});
