@@ -3,7 +3,7 @@
 GitHub / GitHub Enterprise Server (GHES) の Discussions と Issues を土台にした、チームで共有できるアウトライナー。
 アイディアやメモをアウトラインで書き溜め、良いものを Issue に昇格させ、議論は Discussion のコメントで行う。
 
-- ステータス: M0〜M5 完了。M1〜M4 は github.com の実データで確認済み。§9 の確認項目は社内 GHES でもすべて OK（結果: `docs/spike/M0-results.md`）。GHE Pages への手動デプロイで動作確認済み、Actions でのデプロイは未確認
+- ステータス: M0〜M5 完了。M1〜M4 は github.com の実データで確認済み。§9 の確認項目は社内 GHES でもすべて OK（結果: `docs/spike/M0-results.md`）。GHE Pages へのデプロイ（手動・スクリプト）で動作確認済み、Actions でのデプロイは未確認。M5 後の追加機能（入力補完・PR・ズーム・行の編集者）も社内 GHES の実データで確認済み
 - 対象: github.com と GHES 3.20 以降（社内 GHE で確認済み）
 
 ---
